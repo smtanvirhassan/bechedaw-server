@@ -24,15 +24,16 @@ export const UploadService = {
     }
 
     const base64 = file.buffer.toString('base64');
-    const formData = new URLSearchParams();
-    formData.append('key', env.imgbbApiKey);
+    const formData = new FormData();
     formData.append('image', base64);
 
-    const response = await fetch('https://api.imgbb.com/1/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: formData.toString(),
-    });
+    const response = await fetch(
+      `https://api.imgbb.com/1/upload?key=${encodeURIComponent(env.imgbbApiKey)}`,
+      {
+        method: 'POST',
+        body: formData,
+      }
+    );
 
     if (!response.ok) {
       throw new AppError(502, 'Failed to upload image to ImgBB');
