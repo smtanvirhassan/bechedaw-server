@@ -1,6 +1,10 @@
 import dotenv from 'dotenv';
 
+const explicitPort = process.env.PORT;
 dotenv.config({ override: process.env.NODE_ENV !== 'production' });
+if (explicitPort) {
+  process.env.PORT = explicitPort;
+}
 
 const parseList = (value?: string): string[] =>
   (value || '')
