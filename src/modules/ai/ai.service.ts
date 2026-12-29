@@ -205,12 +205,15 @@ ${JSON.stringify(publicListingContext)}
 USER MESSAGE:
 ${message}`;
 
-    const ai = new GoogleGenAI({ apiKey: env.geminiApiKey });
+    const ai = new GoogleGenAI({
+      apiKey: env.geminiApiKey,
+      httpOptions: { baseUrl: 'https://generativelanguage.googleapis.com' },
+    });
 
     let rawText = '';
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: env.geminiModel,
         contents: prompt,
         config: {
           systemInstruction,

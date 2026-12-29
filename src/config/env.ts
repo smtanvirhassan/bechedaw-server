@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 
-dotenv.config();
+dotenv.config({ override: process.env.NODE_ENV !== 'production' });
 
 const parseList = (value?: string): string[] =>
   (value || '')
@@ -17,6 +17,7 @@ export const env = {
   googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   imgbbApiKey: process.env.IMGBB_API_KEY || '',
   betterAuthSecret: process.env.BETTER_AUTH_SECRET || '',
   betterAuthUrl: process.env.BETTER_AUTH_URL || 'http://localhost:3000',
