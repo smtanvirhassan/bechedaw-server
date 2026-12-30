@@ -162,21 +162,78 @@ export const PaymentService = {
       throw new AppError(400, 'Verified Stripe payment amount does not match order total');
     }
 
-    // Check if another buyer already claimed this listing atomically
-    const claimedListing = await ListingModel.findOneAndUpdate(
+    // Atomically claim THIS order for finalization. The Stripe webhook and the
+    // browser redirect callback can arrive at the same time (and Stripe may retry
+    // webhooks, or run multiple `stripe listen` forwarders). Only the invocation
+    // that flips the order from unpaid -> paid may proceed, so a concurrent
+    // verification of the SAME order can never treat it as "another buyer" and
+    // auto-refund an order that was just legitimately confirmed.
+    const claimedOrder = await OrderModel.findOneAndUpdate(
       {
-        _id: order.listingId,
-        isDeleted: false,
-        status: { $in: ['approved', 'active'] },
+        _id: order._id,
+        paymentStatus: { $ne: 'paid' },
+        status: { $nin: ['cancelled', 'refunded'] },
       },
-      { $set: { status: 'sold', isFeatured: false } },
+      {
+        $set: {
+          paymentStatus: 'paid',
+          status: 'confirmed',
+          stripeSessionId: session.id,
+        },
+      },
       { new: true }
     );
 
-    if (!claimedListing) {
-      // Listing was sold concurrently -> automatically refund this buyer!
+    const autoRefundMessage =
+      'This item was just purchased by another buyer. Your payment has been automatically refunded.';
+    let shouldRefund = false;
+
+    if (!claimedOrder) {
+      const freshOrder = await OrderModel.findById(order._id).lean();
+      if (freshOrder?.paymentStatus === 'paid') {
+        // Already verified & finalized by a concurrent callback/webhook -> idempotent no-op
+        const existingPayment = await PaymentModel.findOne({
+          orderId: order._id,
+          status: 'paid',
+        }).lean();
+        return { order: freshOrder, payment: existingPayment, alreadyProcessed: true };
+      }
+      if (freshOrder?.paymentStatus === 'refunded') {
+        // This payment was already auto-refunded by an earlier attempt (e.g. webhook
+        // retry) -> terminal outcome, no duplicate refund or notification.
+        throw new AppError(409, autoRefundMessage);
+      }
+      // The order was cancelled/refunded before this payment completed (e.g. another
+      // buyer purchased the listing first, or the buyer cancelled the order while the
+      // Stripe tab was still open) -> automatically refund this payment below.
+      shouldRefund = true;
+    } else {
+      // Claim the listing atomically (only if still available for purchase).
+      // If this fails, the listing was sold to another buyer -> auto-refund below.
+      const claimedListing = await ListingModel.findOneAndUpdate(
+        {
+          _id: order.listingId,
+          isDeleted: false,
+          status: { $in: ['approved', 'active'] },
+        },
+        { $set: { status: 'sold', isFeatured: false } },
+        { new: true }
+      );
+      if (!claimedListing) shouldRefund = true;
+    }
+
+    if (shouldRefund) {
+      // Listing was sold concurrently (or the order was already cancelled) ->
+      // automatically refund this buyer!
       if (paymentIntent?.id) {
-        await stripe.refunds.create({ payment_intent: paymentIntent.id });
+        try {
+          await stripe.refunds.create({ payment_intent: paymentIntent.id });
+        } catch (refundError) {
+          // Webhook retries / duplicate verifications can reach here after the
+          // charge was already refunded; treat that as success (idempotent).
+          const refundMessage = refundError instanceof Error ? refundError.message : '';
+          if (!/already refunded/i.test(refundMessage)) throw refundError;
+        }
       }
 
       const refundedPayment = await PaymentModel.findOneAndUpdate(
@@ -209,37 +266,17 @@ export const PaymentService = {
         link: `/dashboard/user/orders/${order._id}`,
       });
 
-      throw new AppError(
-        409,
-        'This item was just purchased by another buyer. Your payment has been automatically refunded.'
-      );
+      void refundedPayment;
+      throw new AppError(409, autoRefundMessage);
     }
 
-    // Atomic order update & idempotent payment creation
-    const updatedOrder = await OrderModel.findOneAndUpdate(
-      { _id: order._id, paymentStatus: { $ne: 'paid' } },
-      {
-        $set: {
-          paymentStatus: 'paid',
-          status: 'confirmed',
-          stripeSessionId: session.id,
-        },
-      },
-      { new: true }
-    );
-
-    if (!updatedOrder) {
-      const existingPayment = await PaymentModel.findOne({ orderId: order._id, status: 'paid' }).lean();
-      const freshOrder = await OrderModel.findById(order._id).lean();
-      return { order: freshOrder, payment: existingPayment, alreadyProcessed: true };
-    }
-
+    // Idempotent payment record creation/update. $set heals a stale `failed` record
+    // left by an earlier 402 verification attempt for the same Stripe PaymentIntent.
     const payment = await PaymentModel.findOneAndUpdate(
       { transactionId },
       {
-        $setOnInsert: {
+        $set: {
           orderId: order._id,
-          transactionId,
           amount: order.amount,
           method: 'stripe',
           status: 'paid',
@@ -251,6 +288,7 @@ export const PaymentService = {
             customerEmail: session.customer_details?.email || null,
           },
         },
+        $setOnInsert: { transactionId },
       },
       { upsert: true, new: true }
     ).lean();
@@ -284,7 +322,12 @@ export const PaymentService = {
       }),
     ]);
 
-    return { order: updatedOrder.toObject(), payment, alreadyProcessed: false };
+    if (!claimedOrder) {
+      // Unreachable: every null-claim path returned or threw above.
+      throw new AppError(500, 'Order finalization state was lost');
+    }
+
+    return { order: claimedOrder.toObject(), payment, alreadyProcessed: false };
   },
 
   async handleStripeWebhook(rawBody: Buffer, signature: string | undefined) {
@@ -304,7 +347,17 @@ export const PaymentService = {
 
     if (event.type === 'checkout.session.completed') {
       const session = event.data.object as Stripe.Checkout.Session;
-      await this.verifyAndFinalizeStripeSession(session.id, session.metadata?.orderId);
+      try {
+        await this.verifyAndFinalizeStripeSession(session.id, session.metadata?.orderId);
+      } catch (error) {
+        // 409 is a terminal business outcome (order already finalized by a concurrent
+        // callback/webhook, or listing sold concurrently and this payment was
+        // auto-refunded). Acknowledge it so Stripe stops retrying the event.
+        if (error instanceof AppError && error.statusCode === 409) {
+          return { received: true, type: event.type, ignored: true };
+        }
+        throw error;
+      }
     }
 
     return { received: true, type: event.type };
