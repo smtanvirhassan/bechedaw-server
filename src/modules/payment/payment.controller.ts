@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { env } from '../../config/env.js';
+import { AppError } from '../../utils/AppError.js';
 import { catchAsync } from '../../utils/catchAsync.js';
 import { sendResponse } from '../../utils/sendResponse.js';
 import { PaymentService } from './payment.service.js';
@@ -14,7 +15,16 @@ export const PaymentController = {
       await PaymentService.verifyAndFinalizeStripeSession(sessionId, orderId);
       res.redirect(302, `${clientBase}/checkout/success?orderId=${encodeURIComponent(orderId)}`);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Payment verification failed';
+      // Only operational AppError messages are safe to show to the buyer. Raw gateway
+      // errors (e.g. Stripe SDK errors) can contain internal charge ids and must not be
+      // leaked into the redirect URL — log them server-side and show a generic message.
+      const isSafeMessage = error instanceof AppError && error.isOperational;
+      if (!isSafeMessage) {
+        console.error('[payments] stripe callback verification failed:', error);
+      }
+      const msg = isSafeMessage
+        ? (error as AppError).message
+        : 'Payment verification failed. If you were charged, our team will contact you.';
       res.redirect(
         302,
         `${clientBase}/checkout/cancel?orderId=${encodeURIComponent(orderId)}&error=${encodeURIComponent(msg)}`

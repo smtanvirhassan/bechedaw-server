@@ -40,44 +40,63 @@ export const PaymentService = {
 
     // Strictly use database price (BDT in paisa = amount * 100)
     const unitAmountPaisa = Math.round(order.amount * 100);
-    if (unitAmountPaisa < 5000) {
-      // Stripe enforces a minimum charge equivalent (~50 BDT)
-      throw new AppError(400, 'Minimum online checkout amount is 50 BDT');
+    // Stripe requires a minimum charge of 50 USD cents. For BDT that currently converts
+    // to ~62 BDT, so reject smaller amounts up-front with a clear message instead of
+    // letting Stripe throw (and never create a Stripe session for them).
+    const minOnlineCheckoutBdt = 62;
+    if (unitAmountPaisa < minOnlineCheckoutBdt * 100) {
+      throw new AppError(
+        400,
+        `Minimum online checkout amount is ${minOnlineCheckoutBdt} BDT`
+      );
     }
 
     const basePublicUrl = env.clientUrl.replace(/\/$/, '');
     const successUrl = `${basePublicUrl}/api/payments/stripe/callback?session_id={CHECKOUT_SESSION_ID}&orderId=${order._id}`;
     const cancelUrl = `${basePublicUrl}/checkout/cancel?orderId=${order._id}`;
 
-    const session = await stripe.checkout.sessions.create({
-      mode: 'payment',
-      customer_email: buyerEmail,
-      payment_method_types: ['card'],
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: 'bdt',
-            unit_amount: unitAmountPaisa,
-            product_data: {
-              name: order.listingSnapshot.title,
-              description: `Pre-owned (${order.listingSnapshot.condition}) — ${order.listingSnapshot.location}`,
-              ...(order.listingSnapshot.image
-                ? { images: [order.listingSnapshot.image] }
-                : {}),
+    let session;
+    try {
+      session = await stripe.checkout.sessions.create({
+        mode: 'payment',
+        customer_email: buyerEmail,
+        payment_method_types: ['card'],
+        line_items: [
+          {
+            quantity: 1,
+            price_data: {
+              currency: 'bdt',
+              unit_amount: unitAmountPaisa,
+              product_data: {
+                name: order.listingSnapshot.title,
+                description: `Pre-owned (${order.listingSnapshot.condition}) — ${order.listingSnapshot.location}`,
+                ...(order.listingSnapshot.image
+                  ? { images: [order.listingSnapshot.image] }
+                  : {}),
+              },
             },
           },
+        ],
+        metadata: {
+          orderId: String(order._id),
+          listingId: String(order.listingId),
+          buyerId: String(order.buyerId),
+          sellerId: String(order.sellerId),
         },
-      ],
-      metadata: {
-        orderId: String(order._id),
-        listingId: String(order.listingId),
-        buyerId: String(order.buyerId),
-        sellerId: String(order.sellerId),
-      },
-      success_url: successUrl,
-      cancel_url: cancelUrl,
-    });
+        success_url: successUrl,
+        cancel_url: cancelUrl,
+      });
+    } catch (error) {
+      // Stripe can still reject amounts near the minimum if the BDT/USD exchange rate
+      // moves. Expose a clean 400 instead of an internal 500.
+      if ((error as { code?: string }).code === 'amount_too_small') {
+        throw new AppError(
+          400,
+          'This amount is below the minimum supported by Stripe online checkout'
+        );
+      }
+      throw error;
+    }
 
     await OrderModel.findByIdAndUpdate(order._id, {
       $set: { stripeSessionId: session.id },
@@ -232,7 +251,7 @@ export const PaymentService = {
           // Webhook retries / duplicate verifications can reach here after the
           // charge was already refunded; treat that as success (idempotent).
           const refundMessage = refundError instanceof Error ? refundError.message : '';
-          if (!/already refunded/i.test(refundMessage)) throw refundError;
+          if (!/already (been )?refunded/i.test(refundMessage)) throw refundError;
         }
       }
 
@@ -254,17 +273,24 @@ export const PaymentService = {
         { upsert: true, new: true }
       );
 
-      order.status = 'cancelled';
-      order.paymentStatus = 'refunded';
-      await order.save();
+      // Atomically flip the order to cancelled/refunded; only the invocation that
+      // performs the flip sends the buyer notification (prevents duplicates when
+      // webhook + callback verify a stale payment at the same time).
+      const newlyRefundedOrder = await OrderModel.findOneAndUpdate(
+        { _id: order._id, paymentStatus: { $ne: 'refunded' } },
+        { $set: { status: 'cancelled', paymentStatus: 'refunded' } },
+        { new: true }
+      );
 
-      await NotificationService.create({
-        userId: order.buyerId,
-        type: 'refund_processed',
-        title: 'Item Already Sold — Payment Refunded',
-        message: `"${order.listingSnapshot.title}" was purchased moments earlier. Your payment of ৳${order.amount.toLocaleString()} has been automatically refunded.`,
-        link: `/dashboard/user/orders/${order._id}`,
-      });
+      if (newlyRefundedOrder) {
+        await NotificationService.create({
+          userId: order.buyerId,
+          type: 'refund_processed',
+          title: 'Item Already Sold — Payment Refunded',
+          message: `"${order.listingSnapshot.title}" was purchased moments earlier. Your payment of ৳${order.amount.toLocaleString()} has been automatically refunded.`,
+          link: `/dashboard/user/orders/${order._id}`,
+        });
+      }
 
       void refundedPayment;
       throw new AppError(409, autoRefundMessage);

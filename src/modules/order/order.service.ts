@@ -67,10 +67,24 @@ export const OrderService = {
       shippingAddress: payload.shippingAddress,
     });
 
-    const stripeSession = await PaymentService.createCheckoutSessionForOrder(
-      order,
-      buyerEmail
-    );
+    let stripeSession;
+    try {
+      stripeSession = await PaymentService.createCheckoutSessionForOrder(
+        order,
+        buyerEmail
+      );
+    } catch (error) {
+      // The order exists only to anchor the Stripe Checkout session. If the session
+      // cannot be created (e.g. amount below Stripe's minimum, or Stripe unavailable),
+      // remove the just-created unpaid order so it does not linger as an orphan in the
+      // buyer's / seller's order lists with no way to pay it.
+      await OrderModel.deleteOne({
+        _id: order._id,
+        status: 'pending',
+        paymentStatus: 'unpaid',
+      }).catch(() => {});
+      throw error;
+    }
 
     return {
       order: order.toObject(),
