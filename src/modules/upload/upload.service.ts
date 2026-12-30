@@ -15,6 +15,10 @@ export const UploadService = {
       throw new AppError(503, 'Image upload service is not configured');
     }
 
+    if (!file.buffer || file.buffer.length === 0) {
+      throw new AppError(400, 'Image file is empty');
+    }
+
     if (
       !ALLOWED_PUBLIC_IMAGE_MIMES.includes(
         file.mimetype as (typeof ALLOWED_PUBLIC_IMAGE_MIMES)[number]
@@ -53,6 +57,10 @@ export const UploadService = {
   },
 
   async uploadPrivateNidToGridFS(file: Express.Multer.File, ownerId: string) {
+    if (!file.buffer || file.buffer.length === 0) {
+      throw new AppError(400, 'Verification document file is empty');
+    }
+
     if (
       !ALLOWED_NID_MIMES.includes(
         file.mimetype as (typeof ALLOWED_NID_MIMES)[number]
