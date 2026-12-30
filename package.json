@@ -4,6 +4,9 @@
   "description": "Backend API server for Bechedaw.com — Community Buy & Sell Marketplace for Pre-Owned Goods",
   "type": "module",
   "main": "dist/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",

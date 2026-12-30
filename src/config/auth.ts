@@ -89,6 +89,14 @@ function createAuthInstance() {
     advanced: {
       useSecureCookies: env.nodeEnv === 'production',
     },
+    rateLimit: {
+      window: 60,
+      max: 120,
+      customRules: {
+        '/sign-in/email': { window: 60, max: 25 },
+        '/sign-up/email': { window: 60, max: 25 },
+      },
+    },
     plugins: [
       jwt({
         jwt: {
