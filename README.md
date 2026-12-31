@@ -4,8 +4,8 @@
 Express + TypeScript + MongoDB modular backend API for **Bechedaw.com — Community Buy & Sell Marketplace for Pre-Owned Goods**. Provides BetterAuth authentication with MongoDB adapter & JWT/JWKS verification, live database RBAC, moderated pre-owned listings with MongoDB search/filter/sort/pagination, Stripe Checkout (BDT) with idempotent server-side verification, private GridFS NID storage, ImgBB public image uploads, MongoDB aggregation analytics for all three dashboards, and the Gemini-powered **Bechedaw Assistant**.
 
 ## Live URL & Repositories
-- Production API URL: *(Ready to deploy on Render via `render.yaml`)*
-- Production Client URL: *(Ready to deploy on Vercel)*
+- Production API URL: https://bechedaw-server-cdr0.onrender.com
+- Production Client URL: https://bechedaw-client-eight-alpha.vercel.app
 - Server Repository: https://github.com/smtanvirhassan/bechedaw-server.git
 - Client Repository: https://github.com/smtanvirhassan/bechedaw-client.git
 
